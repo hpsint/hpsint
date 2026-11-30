@@ -976,6 +976,18 @@ namespace Sintering
       grain_types.reinit(n_cells, this->n_grains());
       grain_types.fill(VectorizedArrayType(0.));
 
+      grain_cos2phi.reinit(n_cells, this->n_grains());
+      grain_cos2phi.fill(VectorizedArrayType(0.));
+      grain_sin2phi.reinit(n_cells, this->n_grains());
+      grain_sin2phi.fill(VectorizedArrayType(0.));
+
+      // The preferred directions are determined only once, at the first call
+      // (i.e. right after the abnormal grains have been selected), and then
+      // kept constant. Every call only scatters the stored per-grain values
+      // to the cells, because the order parameter carrying a grain changes.
+      if (gb_angle_anisotropy_strength != 0. && !directions_initialized)
+        compute_preferred_directions(grain_tracker);
+
       for (unsigned int cell = 0; cell < n_cells; ++cell)
         for (unsigned int v = 0;
              v < this->matrix_free.n_active_entries_per_cell_batch(cell);
@@ -999,9 +1011,175 @@ namespace Sintering
 
                 if (grain_tracker.get_grains().at(grain_id).get_grain_type() ==
                     GrainTracker::Grain<dim>::Abnormal)
-                  grain_types[cell][ig][v] = 1.;
+                  {
+                    grain_types[cell][ig][v] = 1.;
+
+                    const auto dir = preferred_directions.find(grain_id);
+                    if (dir != preferred_directions.end())
+                      {
+                        grain_cos2phi[cell][ig][v] = dir->second.first;
+                        grain_sin2phi[cell][ig][v] = dir->second.second;
+                      }
+                  }
               }
           }
+    }
+
+    /* Orientation dependent mobility L = L_0 (1 + d_L cos(2(theta-phi)))
+     * of boundaries involving abnormal grains (L_na and L_aa pairs only),
+     * strength = d_L (|d_L| < 1 keeps L positive). The preferred direction
+     * phi is not a parameter: it is the initial major axis of each abnormal
+     * grain, determined once in update_grain_types(). With d_L > 0 the
+     * boundaries whose normals are aligned with phi (the grain tips) are
+     * fastest, so each abnormal grain elongates along its initial axis. */
+    void
+    set_gb_angle_anisotropy(const double strength)
+    {
+      AssertThrow(std::abs(strength) < 1.,
+                  ExcMessage("Mobility anisotropy strength must satisfy "
+                             "|d_L| < 1 to keep the mobility positive."));
+
+      gb_angle_anisotropy_strength = strength;
+    }
+
+    /* Preferred direction (major axis) of every abnormal grain, computed
+     * ONCE from the grain shapes at the time of the call and then kept
+     * constant for the rest of the simulation (stored per grain id, which the
+     * grain tracker keeps stable through remapping).
+     *
+     * The axis is obtained from the second moments of the grain's cells,
+     * independent of the grain representation used by the tracker, and only
+     * for abnormal grains: one pass over the locally owned cells and a single
+     * small MPI reduction. Moments are taken per segment relative to the
+     * segment center, and the largest segment is used, so grains split by
+     * periodic boundaries need no unwrapping. With the covariance C of the
+     * segment (projected onto the x-y plane), the major axis angle phi obeys
+     *   tan(2 phi) = 2 C_xy / (C_xx - C_yy),
+     * so (cos 2phi, sin 2phi) follow without an eigensolver; the doubled angle
+     * also removes the sign ambiguity of an axis. */
+    void
+    compute_preferred_directions(
+      const GrainTracker::Tracker<dim, Number> &grain_tracker)
+    {
+      preferred_directions.clear();
+
+      // Index all (grain, segment) pairs of abnormal grains. The grains map is
+      // identical on all ranks, so the indexing is consistent for the
+      // reduction below.
+      std::map<std::pair<unsigned int, unsigned int>, unsigned int> slot;
+      std::vector<Point<dim>> segment_centers;
+      for (const auto &[grain_id, grain] : grain_tracker.get_grains())
+        if (grain.get_grain_type() == GrainTracker::Grain<dim>::Abnormal)
+          for (unsigned int sid = 0; sid < grain.get_segments().size(); ++sid)
+            {
+              slot.emplace(std::make_pair(grain_id, sid), slot.size());
+              segment_centers.push_back(grain.get_segments()[sid].get_center());
+            }
+
+      // Per slot: measure, first moments (x, y), second moments (xx, yy, xy)
+      constexpr unsigned int n_moments = 6;
+      std::vector<double>    moments(slot.size() * n_moments, 0.);
+
+      for (unsigned int cell = 0; cell < this->matrix_free.n_cell_batches();
+           ++cell)
+        for (unsigned int v = 0;
+             v < this->matrix_free.n_active_entries_per_cell_batch(cell);
+             ++v)
+          {
+            const auto cell_it = this->matrix_free.get_cell_iterator(cell, v);
+            const auto cell_index = cell_it->global_active_cell_index();
+
+            for (unsigned int ig = 0; ig < this->n_grains(); ++ig)
+              {
+                const auto particle_id =
+                  grain_tracker.get_particle_index(ig, cell_index);
+                if (particle_id == numbers::invalid_unsigned_int)
+                  continue;
+
+                const auto [grain_id, segment_id] =
+                  grain_tracker.get_grain_and_segment(ig, particle_id);
+                if (grain_id == numbers::invalid_unsigned_int)
+                  continue;
+
+                const auto it = slot.find(std::make_pair(grain_id, segment_id));
+                if (it == slot.end())
+                  continue; // not an abnormal grain
+
+                const auto r = cell_it->center() - segment_centers[it->second];
+                const double m = cell_it->measure();
+
+                double *mom = &moments[it->second * n_moments];
+                mom[0] += m;
+                mom[1] += m * r[0];
+                mom[2] += m * r[1];
+                mom[3] += m * r[0] * r[0];
+                mom[4] += m * r[1] * r[1];
+                mom[5] += m * r[0] * r[1];
+              }
+          }
+
+      const MPI_Comm comm =
+        this->matrix_free.get_dof_handler().get_mpi_communicator();
+      MPI_Allreduce(MPI_IN_PLACE,
+                    moments.data(),
+                    moments.size(),
+                    MPI_DOUBLE,
+                    MPI_SUM,
+                    comm);
+
+      ConditionalOStream pcout(std::cout,
+                               Utilities::MPI::this_mpi_process(comm) == 0);
+
+      // Largest segment of each grain
+      std::map<unsigned int, unsigned int> largest;
+      for (const auto &[key, idx] : slot)
+        {
+          const auto cur = largest.find(key.first);
+          if (cur == largest.end() ||
+              moments[idx * n_moments] > moments[cur->second * n_moments])
+            largest[key.first] = idx;
+        }
+
+      for (const auto &[grain_id, idx] : largest)
+        {
+          const double *mom = &moments[idx * n_moments];
+          const double  M   = mom[0];
+          if (M <= 0.)
+            continue;
+
+          const double mx  = mom[1] / M;
+          const double my  = mom[2] / M;
+          const double Cxx = mom[3] / M - mx * mx;
+          const double Cyy = mom[4] / M - my * my;
+          const double Cxy = mom[5] / M - mx * my;
+
+          const double diff = Cxx - Cyy;
+          const double dev  = std::sqrt(diff * diff + 4. * Cxy * Cxy);
+          const double tr   = Cxx + Cyy;
+
+          double cos2phi = 1., sin2phi = 0.; // fallback: x-axis
+          if (dev > 1e-12 * tr)
+            {
+              cos2phi = diff / dev;
+              sin2phi = 2. * Cxy / dev;
+            }
+
+          preferred_directions[grain_id] = std::make_pair(cos2phi, sin2phi);
+
+          // Aspect ratio sqrt(lambda_max / lambda_min) of the covariance
+          const double lmax   = 0.5 * (tr + dev);
+          const double lmin   = std::max(0.5 * (tr - dev), 1e-300);
+          const double aspect = std::sqrt(lmax / lmin);
+
+          pcout << "Abnormal grain " << grain_id << ": preferred direction = "
+                << 0.5 * std::atan2(sin2phi, cos2phi) * 180. / numbers::PI
+                << " deg (aspect ratio " << aspect << ")";
+          if (aspect < 1.05)
+            pcout << " - WARNING: nearly circular, direction poorly defined";
+          pcout << std::endl;
+        }
+
+      directions_initialized = true;
     }
 
     template <int n_comp, int n_grains>
@@ -1663,5 +1841,17 @@ namespace Sintering
 
     // [cell batch][order parameter], lane value 1 = abnormal grain
     Table<2, VectorizedArrayType> grain_types;
+
+    double gb_angle_anisotropy_strength;
+
+    // Constant preferred direction (cos 2phi, sin 2phi) per abnormal grain
+    // id, determined once by compute_preferred_directions()
+    std::map<unsigned int, std::pair<double, double>> preferred_directions;
+    bool directions_initialized = false;
+
+    // [cell batch][order parameter]: cos(2 phi) and sin(2 phi) of the
+    // preferred direction of the grain, 0 for normal grains
+    Table<2, VectorizedArrayType> grain_cos2phi;
+    Table<2, VectorizedArrayType> grain_sin2phi;
   };
 } // namespace Sintering
