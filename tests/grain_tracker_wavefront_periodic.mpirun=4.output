@@ -1,0 +1,5 @@
+n_grains          = 3
+n_collisions      = 0
+grain at order parameter 0, segments = 2
+grain at order parameter 1, segments = 1
+grain at order parameter 1, segments = 2
