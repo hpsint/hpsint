@@ -760,11 +760,40 @@ namespace GrainTracker
     std::map<std::pair<unsigned int, unsigned int>, double>
       assessment_distances;
 
+    /* Estimate the distance between the two particle cliques that touch each
+     * other, only the smallest one is kept. The cells inside of a clique have
+     * no distance assigned, so they count as zero. */
+    auto record_contact = [&h_cell,
+                           &assessment_distances,
+                           &particle_markers,
+                           &particle_distances](const auto &cell,
+                                                const auto &neighbor) {
+      const auto cell_particle_id =
+        particle_markers[cell.global_active_cell_index()];
+
+      const auto neighbor_particle_id =
+        particle_markers[neighbor.global_active_cell_index()];
+
+      const auto current_distance =
+        h_cell *
+        (std::max(particle_distances[cell.global_active_cell_index()], 0.) +
+         std::max(particle_distances[neighbor.global_active_cell_index()], 0.));
+
+      const auto key =
+        std::make_pair(std::min(cell_particle_id, neighbor_particle_id),
+                       std::max(cell_particle_id, neighbor_particle_id));
+
+      auto it = assessment_distances.find(key);
+      if (it == assessment_distances.end())
+        assessment_distances.try_emplace(key, current_distance);
+      else
+        it->second = std::min(it->second, current_distance);
+    };
+
     /* This lambda sets distance for newly colored cells or estimates distance
      * between the two particle cliques if collision has been detected. */
     auto handle_cells = [&max_level,
-                         &h_cell,
-                         &assessment_distances,
+                         &record_contact,
                          &particle_markers,
                          &particle_distances,
                          &invalid_particle_id,
@@ -796,19 +825,7 @@ namespace GrainTracker
         {
           // It means that we meet the neighbourhood of
           // another particle
-          const auto current_distance =
-            h_cell * (particle_distances[cell.global_active_cell_index()] +
-                      particle_distances[neighbor.global_active_cell_index()]);
-
-          const auto key =
-            std::make_pair(std::min(cell_particle_id, neighbor_particle_id),
-                           std::max(cell_particle_id, neighbor_particle_id));
-
-          auto it = assessment_distances.find(key);
-          if (it == assessment_distances.end())
-            assessment_distances.try_emplace(key, current_distance);
-          else
-            it->second = std::min(it->second, current_distance);
+          record_contact(cell, neighbor);
         }
     };
 
@@ -907,9 +924,8 @@ namespace GrainTracker
      * defines a weight of a cell contributing to the distance evaluations: the
      * finest cells have weight equals to 1 and larger ones have bigger weights,
      * see below the formula. */
-    bool       do_process_agglomerations = check_agglomerations();
-    bool       do_update_ghosts          = check_ghosts_cache();
-    const bool need_to_zero_out          = do_update_ghosts;
+    bool do_process_agglomerations = check_agglomerations();
+    bool do_update_ghosts          = check_ghosts_cache();
     while (do_process_agglomerations)
       {
         // Pick the nearest agglomeration set - copy it
@@ -1014,9 +1030,58 @@ namespace GrainTracker
         do_update_ghosts          = check_ghosts_cache();
       }
 
+    particle_markers.update_ghost_values();
+    particle_distances.update_ghost_values();
+
+    /* The contacts between the cliques across the rank boundaries are not seen
+     * by the loop above, since each of the two cells is a ghost for the other
+     * owner. Once all the cells are colored, we catch them here. */
+    for (const auto &cell : dof_handler.active_cell_iterators())
+      if (cell->is_locally_owned() &&
+          particle_markers[cell->global_active_cell_index()] !=
+            invalid_particle_id)
+        for (const auto face : cell->face_indices())
+          if (internal::has_neighbor_across(*cell, face))
+            {
+              const auto neighbor = internal::neighbor_across(*cell, face);
+
+              const auto check_contact = [&](const auto &ghost) {
+                const auto ghost_particle_id =
+                  particle_markers[ghost->global_active_cell_index()];
+
+                if (ghost_particle_id != invalid_particle_id &&
+                    ghost_particle_id !=
+                      particle_markers[cell->global_active_cell_index()])
+                  record_contact(*cell, *ghost);
+              };
+
+              if (!neighbor->has_children())
+                {
+                  if (neighbor->is_ghost())
+                    check_contact(neighbor);
+                }
+              else
+                {
+                  for (const auto &child : neighbor->child_iterators())
+                    if (child->is_active() && child->is_ghost())
+                      for (const auto child_face : child->face_indices())
+                        if (internal::has_neighbor_across(*child, child_face))
+                          {
+                            const auto neighbor_of_child =
+                              internal::neighbor_across(*child, child_face);
+
+                            if (neighbor_of_child->is_active() &&
+                                neighbor_of_child->id() == cell->id())
+                              {
+                                check_contact(child);
+                                break;
+                              }
+                          }
+                }
+            }
+
     particle_markers.zero_out_ghost_values();
-    if (need_to_zero_out)
-      particle_distances.zero_out_ghost_values();
+    particle_distances.zero_out_ghost_values();
 
     /* Distances from the particles of this order parameter to the particles
      * of the other order parameters: each cell is labeled with the nearest
