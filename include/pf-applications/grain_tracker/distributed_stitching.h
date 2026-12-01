@@ -671,19 +671,23 @@ namespace GrainTracker
    * are provided, then the distances from these particles to the particles of
    * all the other order parameters are estimated as well: the wavefront passes
    * through the other particles, so that the distance is known even if there
-   * is some other grain in between. */
+   * is some other grain in between. The cross distances larger than
+   * max_cross_distance are dropped, since they are of no practical use and
+   * their number grows fast with the number of particles. */
   template <int dim,
             typename VectorIds,
             typename BlockVectorIds = std::nullptr_t>
   std::map<std::pair<unsigned int, unsigned int>, double>
-  estimate_particle_distances(const VectorIds       &particle_ids,
-                              const DoFHandler<dim> &dof_handler,
-                              const double           invalid_particle_id = -1.0,
-                              MyTimerOutput         *timer            = nullptr,
-                              DataOut<dim>          *data_out         = nullptr,
-                              const BlockVectorIds  *all_particle_ids = nullptr,
-                              const unsigned int     op_index         = 0,
-                              CrossOpDistances *cross_op_distances    = nullptr)
+  estimate_particle_distances(
+    const VectorIds       &particle_ids,
+    const DoFHandler<dim> &dof_handler,
+    const double           invalid_particle_id = -1.0,
+    MyTimerOutput         *timer               = nullptr,
+    DataOut<dim>          *data_out            = nullptr,
+    const BlockVectorIds  *all_particle_ids    = nullptr,
+    const unsigned int     op_index            = 0,
+    CrossOpDistances      *cross_op_distances  = nullptr,
+    const double max_cross_distance = std::numeric_limits<double>::max())
   {
     ScopedName sc("estimate_particle_distances");
     MyScope    scope(sc, timer);
@@ -1036,6 +1040,9 @@ namespace GrainTracker
                   (particle_ids[index] != invalid_particle_id) ?
                     0. :
                     h_cell * particle_distances[index];
+
+                if (dist > max_cross_distance)
+                  continue;
 
                 for (unsigned int j = 0; j < all_particle_ids->n_blocks(); ++j)
                   if (j != op_index)

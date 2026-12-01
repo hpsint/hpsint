@@ -1294,25 +1294,56 @@ namespace GrainTracker
                        same_op_distances(n_order_params);
       CrossOpDistances cross_op_distances;
       if (grain_representation == GrainRepresentation::wavefront)
-        for (unsigned int op = 0; op < n_order_params; ++op)
-          {
-            const bool had_ghosts =
-              op_particle_ids.block(op).has_ghost_elements();
+        {
+          /* Two grains can overlap only if the distance between them is below
+           * the sum of their buffers, see Grain::overlaps(), so that the larger
+           * distances to the other order parameters are not needed. */
+          double max_radius = 0;
+          for (unsigned int op = 0; op < n_order_params; ++op)
+            {
+              const auto &ids = op_particle_ids.block(op);
 
-            same_op_distances[op] =
-              estimate_particle_distances(op_particle_ids.block(op),
-                                          dof_handler,
-                                          invalid_particle_id,
-                                          timer.is_enabled() ? &timer : nullptr,
-                                          static_cast<DataOut<dim> *>(nullptr),
-                                          &op_particle_ids,
-                                          op,
-                                          &cross_op_distances);
+              const auto particle_centers = std::get<0>(
+                compute_particles_info(dof_handler,
+                                       ids,
+                                       op_particle_max_values[op].size(),
+                                       invalid_particle_id));
 
-            // The estimation zeroes out the ghosts, which are needed later
-            if (had_ghosts)
-              op_particle_ids.block(op).update_ghost_values();
-          }
+              const auto particle_radii =
+                std::get<0>(compute_particles_radii(dof_handler,
+                                                    ids,
+                                                    particle_centers,
+                                                    false,
+                                                    invalid_particle_id));
+
+              for (const auto radius : particle_radii)
+                max_radius = std::max(max_radius, radius);
+            }
+
+          const double max_cross_distance =
+            2. * buffer_distance_ratio * max_radius + buffer_distance_fixed;
+
+          for (unsigned int op = 0; op < n_order_params; ++op)
+            {
+              const bool had_ghosts =
+                op_particle_ids.block(op).has_ghost_elements();
+
+              same_op_distances[op] = estimate_particle_distances(
+                op_particle_ids.block(op),
+                dof_handler,
+                invalid_particle_id,
+                timer.is_enabled() ? &timer : nullptr,
+                static_cast<DataOut<dim> *>(nullptr),
+                &op_particle_ids,
+                op,
+                &cross_op_distances,
+                max_cross_distance);
+
+              // The estimation zeroes out the ghosts, which are needed later
+              if (had_ghosts)
+                op_particle_ids.block(op).update_ghost_values();
+            }
+        }
 
       for (unsigned int current_order_parameter_id = 0;
            current_order_parameter_id < n_order_params;
