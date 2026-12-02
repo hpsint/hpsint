@@ -214,24 +214,26 @@ namespace PeriodicGrainsTester
     double       buffer_distance_ratio    = 0.05;
     double       buffer_distance_fixed    = 0.0;
     unsigned int op_offset                = 0;
+
+    GrainTracker::GrainRepresentation representation =
+      GrainTracker::GrainRepresentation::spherical;
   };
 
   inline GrainTracker::Tracker<dim, Number>
   make_tracker(const Domain &domain, const TrackerSettings &settings)
   {
-    return GrainTracker::Tracker<dim, Number>(
-      domain.dof_handler,
-      domain.tria,
-      settings.greedy_init,
-      settings.allow_new_grains,
-      settings.fast_reassignment,
-      settings.max_order_parameters_num,
-      GrainTracker::GrainRepresentation::spherical,
-      settings.threshold_lower,
-      settings.threshold_new_grains,
-      settings.buffer_distance_ratio,
-      settings.buffer_distance_fixed,
-      settings.op_offset);
+    return GrainTracker::Tracker<dim, Number>(domain.dof_handler,
+                                              domain.tria,
+                                              settings.greedy_init,
+                                              settings.allow_new_grains,
+                                              settings.fast_reassignment,
+                                              settings.max_order_parameters_num,
+                                              settings.representation,
+                                              settings.threshold_lower,
+                                              settings.threshold_new_grains,
+                                              settings.buffer_distance_ratio,
+                                              settings.buffer_distance_fixed,
+                                              settings.op_offset);
   }
 
   // Grains sorted by the x coordinate of their largest segment

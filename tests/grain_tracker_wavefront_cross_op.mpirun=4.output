@@ -1,0 +1,10 @@
+spherical
+  n_grains                  = 3
+  n_collisions              = 1
+  grains_reassigned         = true
+  n_order_parameters_in_use = 3
+wavefront
+  n_grains                  = 3
+  n_collisions              = 1
+  grains_reassigned         = true
+  n_order_parameters_in_use = 3
