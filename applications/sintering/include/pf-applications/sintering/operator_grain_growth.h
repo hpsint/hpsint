@@ -1249,7 +1249,8 @@ namespace Sintering
 
           for (unsigned int q = 0; q < fe_eval.n_q_points; ++q)
             {
-              const auto etas = fe_eval_all.get_value(q);
+              const auto etas      = fe_eval_all.get_value(q);
+              const auto etas_grad = fe_eval_all.get_gradient(q);
 
               unsigned int counter = 0;
 
@@ -1289,8 +1290,8 @@ namespace Sintering
                   const double        L_na     = mobility.Lgb_normal_abnormal();
                   const double        L_aa = mobility.Lgb_abnormal_abnormal();
                   VectorizedArrayType L;
-                  std::tie(L, std::ignore) =
-                    compute_L_and_dL<n_grains>(cell, etas, L_nn, L_na, L_aa);
+                  std::tie(L, std::ignore) = compute_L_and_dL<n_grains>(
+                    cell, etas, etas_grad, L_nn, L_na, L_aa);
                   temp[counter++] = L;
                 }
 
@@ -1452,8 +1453,8 @@ namespace Sintering
           const auto &lin_value    = nonlinear_values[cell][q];
           const auto &lin_gradient = nonlinear_gradients[cell][q];
 
-          auto [L, dL] =
-            compute_L_and_dL<n_grains>(cell, lin_value, L_nn, L_na, L_aa);
+          auto [L, dL] = compute_L_and_dL<n_grains>(
+            cell, lin_value, lin_gradient, L_nn, L_na, L_aa);
 
           const auto free_energy_eval =
             free_energy.template eval<EnergySecond, n_grains>(lin_value);
@@ -1693,10 +1694,52 @@ namespace Sintering
     // Regularization of the weight denominator, tune between 1e-4 and 1e-2
     static constexpr double L_regularization = 1e-6;
 
-    template <int n_grains, typename EtaType>
+    /* Orientation factor A = 1 + d_L cos(2(theta - phi)) of a boundary
+     * with (unnormalized) normal g = grad(eta_i) - grad(eta_j), the same GB
+     * normal used by unit_vector(eta_grad_diff) in the tensorial mobility
+     * (mobility.h). Uses
+     *   cos(2 theta) = (gx^2 - gy^2)/|g|^2,  sin(2 theta) = 2 gx gy/|g|^2
+     * so no trigonometric functions are evaluated per quadrature point. The
+     * preferred direction enters as (cos 2phi, sin 2phi), which may vary per
+     * SIMD lane; (0, 0) means no preferred direction, i.e. A = 1. The
+     * masked 1/|g|^2 comes from unit_vector_filter_2() (base/tensor.h), which
+     * returns 0 where |g|^2 vanishes, giving A = 1 and dA/dg = 0 there. In 3D
+     * |g| includes the z-component, so normals along z get A = 1. */
+    DEAL_II_ALWAYS_INLINE
+    std::pair<VectorizedArrayType, Tensor<1, dim, VectorizedArrayType>>
+    compute_orientation_factor(const Tensor<1, dim, VectorizedArrayType> &g,
+                               const VectorizedArrayType &cos2phi,
+                               const VectorizedArrayType &sin2phi) const
+    {
+      static_assert(dim >= 2, "Orientation dependence requires dim >= 2");
+
+      const auto gx = g[0];
+      const auto gy = g[1];
+
+      // Masked 1/|g|^2, zero where the GB normal is undefined
+      const VectorizedArrayType inv_s = hpsint::unit_vector_filter_2(g);
+
+      // c = cos(2(theta - phi))
+      const auto c =
+        ((gx * gx - gy * gy) * cos2phi + 2. * gx * gy * sin2phi) * inv_s;
+
+      Tensor<1, dim, VectorizedArrayType> dc;
+      dc[0] =
+        (2. * gx * cos2phi + 2. * gy * sin2phi) * inv_s - 2. * c * gx * inv_s;
+      dc[1] =
+        (-2. * gy * cos2phi + 2. * gx * sin2phi) * inv_s - 2. * c * gy * inv_s;
+      for (unsigned int d = 2; d < dim; ++d)
+        dc[d] = -2. * c * g[d] * inv_s;
+
+      return std::make_pair(1. + gb_angle_anisotropy_strength * c,
+                            gb_angle_anisotropy_strength * dc);
+    }
+
+    template <int n_grains, typename EtaType, typename EtaGradType>
     DEAL_II_ALWAYS_INLINE auto
     compute_L_and_dL(const unsigned int cell,
                      const EtaType     &eta,
+                     const EtaGradType &eta_grad,
                      const double       L_nn,
                      const double       L_na,
                      const double       L_aa) const
@@ -1705,8 +1748,12 @@ namespace Sintering
                grain_types.size(1) == n_grains,
              ExcMessage("Grain types are outdated, call update_grain_types()"));
 
-      VectorizedArrayType                       L = 0.;
-      std::array<VectorizedArrayType, n_grains> dL;
+      const bool with_orientation = (gb_angle_anisotropy_strength != 0.);
+
+      VectorizedArrayType                                       L = 0.;
+      std::array<VectorizedArrayType, n_grains>                 dL;
+      std::array<Tensor<1, dim, VectorizedArrayType>, n_grains> dL_dgrad;
+      dL_dgrad.fill(Tensor<1, dim, VectorizedArrayType>());
 
       VectorizedArrayType                       N = 0., D = 0.;
       std::array<VectorizedArrayType, n_grains> dN, dD;
@@ -1719,12 +1766,45 @@ namespace Sintering
             const auto &ti = grain_types[cell][i];
             const auto &tj = grain_types[cell][j];
 
-            const auto L_ij = L_nn + (L_na - L_nn) * (ti + tj) +
-                              (L_aa - 2. * L_na + L_nn) * ti * tj;
+            const auto L_ij_type = L_nn + (L_na - L_nn) * (ti + tj) +
+                                   (L_aa - 2. * L_na + L_nn) * ti * tj;
 
             const auto ei2 = eta[i] * eta[i];
             const auto ej2 = eta[j] * eta[j];
             const auto w   = ei2 * ej2;
+
+            VectorizedArrayType L_ij = L_ij_type;
+
+            if (with_orientation)
+              {
+                // Boundary normal of the i-j pair
+                const Tensor<1, dim, VectorizedArrayType> g =
+                  eta_grad[i] - eta_grad[j];
+
+                // Preferred direction of the pair (per SIMD lane):
+                //   abnormal-normal   -> direction of the abnormal grain
+                //   abnormal-abnormal -> mean of both (in 2phi space)
+                //   normal-normal     -> (0, 0), i.e. isotropic (A = 1)
+                // const auto avg = 1. - 0.5 * ti * tj;
+                const auto avg = ti + tj - 2. * ti * tj;
+                const auto cos2phi =
+                  (ti * grain_cos2phi[cell][i] + tj * grain_cos2phi[cell][j]) *
+                  avg;
+                const auto sin2phi =
+                  (ti * grain_sin2phi[cell][i] + tj * grain_sin2phi[cell][j]) *
+                  avg;
+
+                const auto [A, dA_dg] =
+                  compute_orientation_factor(g, cos2phi, sin2phi);
+
+                L_ij = L_ij_type * A;
+
+                // d(N)/d(grad eta_i) = +w L_type dA/dg, d/d(grad eta_j)
+                // = -w L_type dA/dg
+                const auto dN_dg = (w * L_ij_type) * dA_dg;
+                dL_dgrad[i] += dN_dg;
+                dL_dgrad[j] -= dN_dg;
+              }
 
             N += L_ij * w;
             D += w;
@@ -1796,8 +1876,8 @@ namespace Sintering
               // L is computed based on contribution of each grain pair at the
               // quadrature pointbased on L_nn, L_na, and L_aa
               VectorizedArrayType L;
-              std::tie(L, std::ignore) =
-                compute_L_and_dL<n_grains>(cell, etas, L_nn, L_na, L_aa);
+              std::tie(L, std::ignore) = compute_L_and_dL<n_grains>(
+                cell, etas, etas_grad, L_nn, L_na, L_aa);
 
               const auto free_energy_eval =
                 free_energy.template eval<EnergyFirst, n_grains>(etas);
