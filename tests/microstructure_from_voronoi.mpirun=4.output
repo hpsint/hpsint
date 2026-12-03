@@ -176,9 +176,9 @@ op_index_current = 4 | op_index_old = 4 | segments = 2
     segment: center = 1.96899 12.0681 | neighbors = 14 | max_value = 1
     segment: center = 30.9408 11.8633 | neighbors = 12 | max_value = 1
 op_index_current = 4 | op_index_old = 4 | segments = 4
-    segment: center = 2.8163 1.81931 | neighbors = 9 | max_value = 1
+    segment: center = 2.8163 1.81931 | neighbors = 10 | max_value = 1
     segment: center = 3.40102 30.3687 | neighbors = 14 | max_value = 1
-    segment: center = 29.6146 2.6126 | neighbors = 10 | max_value = 1
+    segment: center = 29.6146 2.6126 | neighbors = 11 | max_value = 1
     segment: center = 31.0377 31.125 | neighbors = 6 | max_value = 1
 op_index_current = 5 | op_index_old = 5 | segments = 2
     segment: center = 3.26762 23.2711 | neighbors = 9 | max_value = 1
