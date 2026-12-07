@@ -432,8 +432,10 @@ namespace GrainTracker
     const auto eps_d = std::sqrt(2 * tol / (E1.get_r_max() + E2.get_r_max()));
 
     const auto c2c1_init = c2 - c1;
-    AssertThrow(c2c1_init.norm() > tol,
-                ExcMessage("Ellipses centers coincide"));
+
+    // The center of each ellipsoid is inside the other one, so they overlap
+    if (c2c1_init.norm() <= tol)
+      return {0, 0, true};
 
     Number       dist          = c2c1_init.norm();
     unsigned int iter          = 0;
