@@ -1689,6 +1689,33 @@ namespace Sintering
                               });
                   }
 
+                // Skip grains split into multiple segments (e.g. spread across
+                // a periodic boundary): move them behind the single-segment
+                // grains while keeping the order given by the strategy, so the
+                // next eligible grain is selected instead.
+                const auto first_multi_segment =
+                  std::stable_partition(anisotropic_ids.begin(),
+                                        anisotropic_ids.end(),
+                                        [&](const unsigned int id) {
+                                          return grain_tracker.get_grains()
+                                                   .at(id)
+                                                   .get_segments()
+                                                   .size() == 1;
+                                        });
+                const auto n_single_segment = static_cast<unsigned int>(
+                  std::distance(anisotropic_ids.begin(), first_multi_segment));
+
+                if (n_single_segment < n_anisotropic_grains)
+                  pcout << "WARNING: only " << n_single_segment
+                        << " single-segment grains available, "
+                        << n_anisotropic_grains - n_single_segment
+                        << " multi-segment grain(s) will be marked anisotropic"
+                        << std::endl;
+
+                AssertThrow(n_anisotropic_grains <= anisotropic_ids.size(),
+                            ExcMessage("More anisotropic grains requested than "
+                                       "grains available"));
+
                 anisotropic_ids.resize(n_anisotropic_grains);
                 pcout << "Number of anisotropic grains: "
                       << n_anisotropic_grains << std::endl;
