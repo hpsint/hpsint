@@ -1466,12 +1466,14 @@ namespace Sintering
               value_result[ig] +=
                 value[ig] * weight +
                 L * free_energy_eval.d2f_detai2(lin_value[ig]) * value[ig] +
-                dL[ig] * free_energy_eval.df_detai(lin_value[ig]) * value[ig];
+                dL[ig] * free_energy_eval.df_detai(lin_value[ig]) * value[ig] +
+                dL_dgrad[ig] * gradient[ig] *
+                  free_energy_eval.df_detai(lin_value[ig]);
 
               gradient_result[ig] =
                 L * kappa_p * gradient[ig] +
                 dL[ig] * kappa_p * lin_gradient[ig] * value[ig] +
-                dL_dgrad[ig] * kappa_p * lin_gradient[ig] * gradient[ig];
+                kappa_p * lin_gradient[ig] * (dL_dgrad[ig] * gradient[ig]);
 
 
               for (unsigned int jg = 0; jg < ig; ++jg)
@@ -1488,14 +1490,16 @@ namespace Sintering
                       gradient[jg];
                   gradient_result[ig] +=
                     dL[jg] * kappa_p * lin_gradient[ig] * value[jg] +
-                    dL_dgrad[jg] * kappa_p * lin_gradient[ig] * gradient[jg];
+                    kappa_p * lin_gradient[ig] * (dL_dgrad[jg] * gradient[jg]);
                   value_result[jg] +=
                     L * d2f_detaidetaj * value[ig] +
                     dL[ig] * free_energy_eval.df_detai(lin_value[jg]) *
-                      value[ig];
+                      value[ig] +
+                    dL_dgrad[ig] * gradient[ig] *
+                      free_energy_eval.df_detai(lin_value[jg]);
                   gradient_result[jg] +=
                     dL[ig] * kappa_p * lin_gradient[jg] * value[ig] +
-                    dL_dgrad[ig] * kappa_p * lin_gradient[jg] * gradient[ig];
+                    kappa_p * lin_gradient[jg] * (dL_dgrad[ig] * gradient[ig]);
                 }
             }
 
