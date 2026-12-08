@@ -1290,8 +1290,9 @@ namespace Sintering
                   const double        L_na     = mobility.Lgb_normal_abnormal();
                   const double        L_aa = mobility.Lgb_abnormal_abnormal();
                   VectorizedArrayType L;
-                  std::tie(L, std::ignore) = compute_L_and_dL<n_grains>(
-                    cell, etas, etas_grad, L_nn, L_na, L_aa);
+                  std::tie(L, std::ignore, std::ignore) =
+                    compute_L_and_dL<n_grains>(
+                      cell, etas, etas_grad, L_nn, L_na, L_aa);
                   temp[counter++] = L;
                 }
 
@@ -1453,7 +1454,7 @@ namespace Sintering
           const auto &lin_value    = nonlinear_values[cell][q];
           const auto &lin_gradient = nonlinear_gradients[cell][q];
 
-          auto [L, dL] = compute_L_and_dL<n_grains>(
+          auto [L, dL, dL_dgrad] = compute_L_and_dL<n_grains>(
             cell, lin_value, lin_gradient, L_nn, L_na, L_aa);
 
           const auto free_energy_eval =
@@ -1469,7 +1470,8 @@ namespace Sintering
 
               gradient_result[ig] =
                 L * kappa_p * gradient[ig] +
-                dL[ig] * kappa_p * lin_gradient[ig] * value[ig];
+                dL[ig] * kappa_p * lin_gradient[ig] * value[ig] +
+                dL_dgrad[ig] * kappa_p * lin_gradient[ig] * gradient[ig];
 
 
               for (unsigned int jg = 0; jg < ig; ++jg)
@@ -1481,15 +1483,19 @@ namespace Sintering
                   value_result[ig] +=
                     L * d2f_detaidetaj * value[jg] +
                     dL[jg] * free_energy_eval.df_detai(lin_value[ig]) *
-                      value[jg];
+                      value[jg] +
+                    dL_dgrad[jg] * free_energy_eval.df_detai(lin_value[ig]) *
+                      gradient[jg];
                   gradient_result[ig] +=
-                    dL[jg] * kappa_p * lin_gradient[ig] * value[jg];
+                    dL[jg] * kappa_p * lin_gradient[ig] * value[jg] +
+                    dL_dgrad[jg] * kappa_p * lin_gradient[ig] * gradient[jg];
                   value_result[jg] +=
                     L * d2f_detaidetaj * value[ig] +
                     dL[ig] * free_energy_eval.df_detai(lin_value[jg]) *
                       value[ig];
                   gradient_result[jg] +=
-                    dL[ig] * kappa_p * lin_gradient[jg] * value[ig];
+                    dL[ig] * kappa_p * lin_gradient[jg] * value[ig] +
+                    dL_dgrad[ig] * kappa_p * lin_gradient[jg] * gradient[ig];
                 }
             }
 
@@ -1821,8 +1827,11 @@ namespace Sintering
       // L = N * inv;
 
       for (unsigned int k = 0; k < n_grains; ++k)
-        dL[k] = (dN[k] - L * dD[k]) * inv;
-      return std::make_pair(L, dL);
+        {
+          dL[k] = (dN[k] - L * dD[k]) * inv;
+          dL_dgrad[k] *= inv;
+        }
+      return std::make_tuple(L, dL, dL_dgrad);
     }
 
     template <int n_comp, int n_grains, int with_time_derivative>
@@ -1876,8 +1885,9 @@ namespace Sintering
               // L is computed based on contribution of each grain pair at the
               // quadrature pointbased on L_nn, L_na, and L_aa
               VectorizedArrayType L;
-              std::tie(L, std::ignore) = compute_L_and_dL<n_grains>(
-                cell, etas, etas_grad, L_nn, L_na, L_aa);
+              std::tie(L, std::ignore, std::ignore) =
+                compute_L_and_dL<n_grains>(
+                  cell, etas, etas_grad, L_nn, L_na, L_aa);
 
               const auto free_energy_eval =
                 free_energy.template eval<EnergyFirst, n_grains>(etas);
