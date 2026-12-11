@@ -1,0 +1,9 @@
+Constant: converged = 1, n_solves > 0 = 1, all tolerances == LinearRelativeTolerance = 1
+  linear tolerances per Newton iteration: 1.00e-03 1.00e-03 1.00e-03 1.00e-03 1.00e-03 1.00e-03 1.00e-03 1.00e-03
+  total linear iterations: 26
+Type 1: converged = 1, n_solves > 0 = 1, first tolerance == initial = 1, all tolerances in [min, max] = 1
+  linear tolerances per Newton iteration: 1.00e-01 1.00e-01 1.00e-01 1.00e-01 1.00e-01 7.11e-02 8.27e-03 1.34e-04
+  total linear iterations: 18
+Type 2: converged = 1, n_solves > 0 = 1, first tolerance == initial = 1, all tolerances in [min, max] = 1
+  linear tolerances per Newton iteration: 1.00e-01 1.00e-01 1.00e-01 1.00e-01 8.17e-02 2.90e-02 3.41e-03 7.08e-06
+  total linear iterations: 19
