@@ -1139,6 +1139,10 @@ namespace Sintering
         plane_type,
         params.material_data.mechanics_data.c_min);
 
+      if constexpr (use_grain_types)
+        nonlinear_operator.set_gb_angle_anisotropy(
+          params.material_data.anisotropy_data.gb_angle_anisotropy_strength);
+
       // Create residual wrapper depending on whether we have advection or not
       std::unique_ptr<ResidualWrapper<Number>> residual_wrapper;
 
