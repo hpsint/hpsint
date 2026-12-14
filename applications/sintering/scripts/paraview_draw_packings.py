@@ -13,15 +13,15 @@ parser.add_argument("-p", "--mask-particles", type=str, required=False, help="Pa
 parser.add_argument("-g", "--mask-grid", type=str, required=False, help="Grid mask regexp", default="my_grid_(.*)")
 parser.add_argument("-w", "--width", type=int, required=False, help="Image width", default=2000)
 parser.add_argument("-t", "--height", type=int, required=False, help="Image height", default=2000)
-parser.add_argument("-x", "--x-rotation", type=int, required=False, help="Rotation about x-axis", default=0)
-parser.add_argument("-y", "--y-rotation", type=int, required=False, help="Rotation about y-axis", default=35)
-parser.add_argument("-z", "--z-rotation", type=int, required=False, help="Rotation about z-axis", default=0)
+parser.add_argument("-x", "--azimuth", type=float, required=False, help="Camera azimuth angle in degrees, measured in the x-y plane from the x-axis towards the y-axis", default=48)
+parser.add_argument("-y", "--elevation", type=float, required=False, help="Camera elevation angle in degrees above the x-y plane", default=26)
 parser.add_argument("-r", "--resolution", type=int, required=False, help="Spheres resolution", default=32)
 parser.add_argument("-s", "--scale-factor", type=int, required=False, help="Glyph scale factor", default=2)
 parser.add_argument("-d", "--scale-field", type=str, required=False, help="Glyph scale field", default="radius")
 parser.add_argument("-e", "--edge-width", type=int, required=False, help="Bounding box edge width", default=10)
 parser.add_argument("-a", "--opacity", type=float, required=False, help="Bounding box opacity", default=0.3)
 parser.add_argument("-v", "--advanced", action='store_true', help="Advanced rendering", required=False, default=False)
+parser.add_argument("-l", "--hide-axes-labels", action='store_true', help="Do not draw the labels of the orientation axes (their font size cannot be changed in ParaView, so they can be added afterwards)", required=False, default=False)
 
 args = parser.parse_args()
 
@@ -80,68 +80,27 @@ scenes_list = {}
 # Create a render view
 renderView = CreateView('RenderView')
 
-def rotate_camera_around_x(position, focal_point, angle_degrees):
-    """Rotate camera position around the X-axis relative to focal point."""
-    angle_rad = math.radians(angle_degrees)
-    
-    # Translate position to origin-centered coordinates
-    dx = position[0] - focal_point[0]
-    dy = position[1] - focal_point[1]
-    dz = position[2] - focal_point[2]
+def set_camera_direction(view, azimuth_degrees, elevation_degrees):
+    """Place the camera on the given direction (z is up) keeping the distance to the focal point.
 
-    # Apply Y-axis rotation
-    new_dy = dy * math.cos(angle_rad) + dz * math.sin(angle_rad)
-    new_dz = -dy * math.sin(angle_rad) + dz * math.cos(angle_rad)
+    The azimuth is measured in the x-y plane from the x-axis towards the y-axis, the elevation
+    is the angle above the x-y plane. For the default angles the x-axis points to the left and
+    to the viewer, the y-axis to the right and to the viewer, and the z-axis upwards.
+    """
+    azimuth = math.radians(azimuth_degrees)
+    elevation = math.radians(elevation_degrees)
 
-    # Translate back
-    new_position = [
-        position[0],  # X stays the same
-        focal_point[1] + new_dy,
-        focal_point[2] + new_dz
-    ]
-    return new_position
+    focal_point = np.array(view.CameraFocalPoint)
+    distance = np.linalg.norm(np.array(view.CameraPosition) - focal_point)
 
-def rotate_camera_around_y(position, focal_point, angle_degrees):
-    """Rotate camera position around the Y-axis relative to focal point."""
-    angle_rad = math.radians(angle_degrees)
-    
-    # Translate position to origin-centered coordinates
-    dx = position[0] - focal_point[0]
-    dy = position[1] - focal_point[1]
-    dz = position[2] - focal_point[2]
+    direction = np.array([
+        math.cos(azimuth) * math.cos(elevation),
+        math.sin(azimuth) * math.cos(elevation),
+        math.sin(elevation)
+    ])
 
-    # Apply Y-axis rotation
-    new_dx = dx * math.cos(angle_rad) + dz * math.sin(angle_rad)
-    new_dz = -dx * math.sin(angle_rad) + dz * math.cos(angle_rad)
-
-    # Translate back
-    new_position = [
-        focal_point[0] + new_dx,
-        position[1],  # Y stays the same
-        focal_point[2] + new_dz
-    ]
-    return new_position
-
-def rotate_camera_around_z(position, focal_point, angle_degrees):
-    """Rotate camera position around the Z-axis relative to focal point."""
-    angle_rad = math.radians(angle_degrees)
-    
-    # Translate position to origin-centered coordinates
-    dx = position[0] - focal_point[0]
-    dy = position[1] - focal_point[1]
-    dz = position[2] - focal_point[2]
-
-    # Apply Y-axis rotation
-    new_dx = dx * math.cos(angle_rad) + dy * math.sin(angle_rad)
-    new_dy = -dx * math.sin(angle_rad) + dy * math.cos(angle_rad)
-
-    # Translate back
-    new_position = [
-        focal_point[0] + new_dx,
-        focal_point[1] + new_dy,
-        position[2],  # Z stays the same
-    ]
-    return new_position
+    view.CameraPosition = list(focal_point + distance * direction)
+    view.CameraViewUp = [0, 0, 1]
 
 def compute_bounding_box_with_radius(data_source):
     """Compute axis-aligned bounding box expanded by 'radius'."""
@@ -210,8 +169,14 @@ def hide_packing(key):
     Hide(scenes_list[key][1], renderView)
     Hide(scenes_list[key][2], renderView)
 
-# Hide axes
-renderView.OrientationAxesVisibility = 0
+# Show the orientation axes in the lower left corner with black labels to be visible on a white page
+renderView.OrientationAxesVisibility = 1
+renderView.OrientationAxesLabelColor = [0, 0, 0]
+renderView.OrientationAxesOutlineColor = [0, 0, 0]
+if args.hide_axes_labels:
+    renderView.OrientationAxesXLabelText = ""
+    renderView.OrientationAxesYLabelText = ""
+    renderView.OrientationAxesZLabelText = ""
 
 # Set view to fit the largest bounding box
 show_packing(largest_vtu_key)
@@ -220,29 +185,9 @@ renderView.ResetCamera()
 # Optional: tighten zoom (lower view angle = more zoomed out)
 renderView.CameraViewAngle = 30  # default is ~30–45
 
-# Rotate around Y axis by the given degrees
-rotated_position = rotate_camera_around_x(
-    renderView.CameraPosition,
-    renderView.CameraFocalPoint,
-    args.x_rotation
-)
-renderView.CameraPosition = rotated_position
-
-# Rotate around Y axis by the given degrees
-rotated_position = rotate_camera_around_y(
-    renderView.CameraPosition,
-    renderView.CameraFocalPoint,
-    args.y_rotation
-)
-renderView.CameraPosition = rotated_position
-
-# Rotate around Z axis by the given degrees
-rotated_position = rotate_camera_around_z(
-    renderView.CameraPosition,
-    renderView.CameraFocalPoint,
-    args.z_rotation
-)
-renderView.CameraPosition = rotated_position
+# Place the camera such that x points to the left, y to the right and z upwards
+set_camera_direction(renderView, args.azimuth, args.elevation)
+renderView.ResetCamera()
 
 # Save camera settings
 camera_position = renderView.CameraPosition
