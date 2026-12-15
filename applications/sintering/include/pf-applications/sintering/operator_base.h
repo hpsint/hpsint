@@ -451,7 +451,8 @@ namespace Sintering
           constraints_for_matrix.close();
 
           dsp.reinit(dof_handler.locally_owned_dofs(),
-                     dof_handler.get_mpi_communicator());
+                     dof_handler.get_mpi_communicator(),
+                     0);
           DoFTools::make_sparsity_pattern(dof_handler,
                                           dsp,
                                           constraints_for_matrix,
@@ -565,7 +566,8 @@ namespace Sintering
 
           TrilinosWrappers::SparsityPattern dsp(
             dof_handler.locally_owned_dofs(),
-            dof_handler.get_mpi_communicator());
+            dof_handler.get_mpi_communicator(),
+            0);
           DoFTools::make_sparsity_pattern(dof_handler,
                                           dsp,
                                           this->constraints,
