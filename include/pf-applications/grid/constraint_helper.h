@@ -15,6 +15,16 @@
 
 #pragma once
 
+#include <deal.II/base/geometry_info.h>
+
+#include <deal.II/grid/tria.h>
+#include <deal.II/grid/tria_accessor.h>
+#include <deal.II/grid/tria_iterator.h>
+
+#include <functional>
+#include <utility>
+#include <vector>
+
 namespace dealii::parallel
 {
   template <int dim, int spacedim = dim>
@@ -166,7 +176,7 @@ namespace dealii::parallel
   template <int dim, int spacedim = dim>
   std::function<
     unsigned int(const typename Triangulation<dim, spacedim>::cell_iterator &,
-                 const typename Triangulation<dim, spacedim>::CellStatus)>
+                 const ::dealii::CellStatus)>
   hanging_nodes_weighting(const Helper<dim, spacedim> &helper,
                           const double                 weight)
   {

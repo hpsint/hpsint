@@ -589,7 +589,8 @@ namespace Sintering
           dsp.reinit(dof_handler.locally_owned_dofs(),
                      dof_handler.locally_owned_dofs(),
                      DoFTools::extract_locally_relevant_dofs(dof_handler),
-                     dof_handler.get_mpi_communicator());
+                     dof_handler.get_mpi_communicator(),
+                     0);
 
           DoFTools::make_sparsity_pattern(dof_handler,
                                           dsp,
@@ -1101,10 +1102,10 @@ namespace Sintering
       const MGLevelObject<MatrixFree<dim, Number, VectorizedArrayType>>
                                                      &mg_matrix_free,
       const MGLevelObject<AffineConstraints<Number>> &mg_constraints,
-      const std::shared_ptr<MGTransferGlobalCoarsening<dim, VectorType>>
-                                     &transfer,
-      const BlockPreconditioner2Data &data,
-      const bool                      print_stats = true)
+      const std::shared_ptr<
+        MGTransferMatrixFree<dim, typename VectorType::value_type>> &transfer,
+      const BlockPreconditioner2Data                                &data,
+      const bool print_stats = true)
       : data(data)
       , print_stats(print_stats)
     {

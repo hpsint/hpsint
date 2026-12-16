@@ -1121,12 +1121,13 @@ namespace Preconditioners
 
     static constexpr int dim = Operator::dimension;
 
-    using MGTransferTypeScalar = MGTransferGlobalCoarsening<dim, VectorType>;
-    using MGTransferType = MGTransferBlockGlobalCoarsening<dim, VectorType>;
+    using MGTransferTypeScalar =
+      MGTransferMatrixFree<dim, typename VectorType::value_type>;
+    using MGTransferType =
+      MGTransferBlockMatrixFree<dim, typename VectorType::value_type>;
 
     GMG(const MGLevelObject<std::shared_ptr<Operator>> &op,
-        const std::shared_ptr<MGTransferGlobalCoarsening<dim, VectorType>>
-          &transfer)
+        const std::shared_ptr<MGTransferTypeScalar>    &transfer)
       : op(op)
       , transfer(transfer)
     {}
@@ -1451,11 +1452,12 @@ namespace Preconditioners
 
   template <typename T>
   std::unique_ptr<PreconditionerBase<typename T::value_type>>
-  create(const MGLevelObject<std::shared_ptr<T>> &op,
-         const std::shared_ptr<
-           MGTransferGlobalCoarsening<T::dimension, typename T::VectorType>>
-                           &transfer,
-         const std::string &label)
+  create(
+    const MGLevelObject<std::shared_ptr<T>> &op,
+    const std::shared_ptr<
+      MGTransferMatrixFree<T::dimension, typename T::VectorType::value_type>>
+                      &transfer,
+    const std::string &label)
   {
     if (label == "GMG" || label == "BlockGMG")
       return std::make_unique<GMG<T>>(op, transfer);

@@ -143,7 +143,7 @@ namespace Sintering
     MGLevelObject<MatrixFree<dim, Number, VectorizedArrayType>> mg_matrix_free;
 
     std::shared_ptr<
-      MGTransferGlobalCoarsening<dim, typename VectorType::BlockType>>
+      MGTransferMatrixFree<dim, typename VectorType::BlockType::value_type>>
       transfer;
 
 
@@ -747,7 +747,8 @@ namespace Sintering
                                     mg_constraints[l]);
 
           transfer = std::make_shared<
-            MGTransferGlobalCoarsening<dim, typename VectorType::BlockType>>(
+            MGTransferMatrixFree<dim,
+                                 typename VectorType::BlockType::value_type>>(
             transfers, [&](const auto l, auto &vec) {
               mg_matrix_free[l].initialize_dof_vector(vec);
             });
