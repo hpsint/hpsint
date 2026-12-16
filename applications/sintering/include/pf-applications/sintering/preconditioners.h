@@ -976,6 +976,174 @@ namespace Sintering
       }
   }
 
+  // A sub-problem of the system together with its preconditioner
+  template <typename Number>
+  class PreconditionerBlock
+  {
+  public:
+    using BlockVectorType =
+      typename Preconditioners::PreconditionerBase<Number>::BlockVectorType;
+
+    virtual ~PreconditionerBlock() = default;
+
+    // Number of vector blocks covered by the sub-problem
+    virtual unsigned int
+    n_blocks() const = 0;
+
+    virtual void
+    update() = 0;
+
+    virtual void
+    vmult(BlockVectorType &dst, const BlockVectorType &src) const = 0;
+
+    virtual void
+    clear() = 0;
+
+    virtual std::size_t
+    memory_consumption() const = 0;
+  };
+
+  template <typename Operator>
+  class OperatorPreconditionerBlock
+    : public PreconditionerBlock<typename Operator::value_type>
+  {
+  public:
+    using Number = typename Operator::value_type;
+    using BlockVectorType =
+      typename PreconditionerBlock<Number>::BlockVectorType;
+
+    OperatorPreconditionerBlock(
+      std::unique_ptr<Operator>                                    op,
+      std::unique_ptr<Preconditioners::PreconditionerBase<Number>> precon,
+      const bool assemble_system_matrix,
+      const bool print_stats)
+      : op(std::move(op))
+      , preconditioner(std::move(precon))
+      , assemble_system_matrix(assemble_system_matrix)
+      , print_stats(print_stats)
+    {}
+
+    unsigned int
+    n_blocks() const override
+    {
+      return op->n_components();
+    }
+
+    void
+    update() override
+    {
+      if (assemble_system_matrix)
+        op->initialize_system_matrix(true, print_stats);
+
+      preconditioner->do_update();
+    }
+
+    void
+    vmult(BlockVectorType &dst, const BlockVectorType &src) const override
+    {
+      preconditioner->vmult(dst, src);
+    }
+
+    void
+    clear() override
+    {
+      op->clear();
+      preconditioner->clear();
+    }
+
+    std::size_t
+    memory_consumption() const override
+    {
+      return MyMemoryConsumption::memory_consumption(op) +
+             MyMemoryConsumption::memory_consumption(preconditioner);
+    }
+
+  private:
+    // The preconditioner refers to the operator, so it has to be declared last
+    std::unique_ptr<Operator>                                    op;
+    std::unique_ptr<Preconditioners::PreconditionerBase<Number>> preconditioner;
+
+    // Blocked variants assemble their own matrices on demand
+    const bool assemble_system_matrix;
+    const bool print_stats;
+  };
+
+  template <typename Operator>
+  class MGOperatorPreconditionerBlock
+    : public PreconditionerBlock<typename Operator::value_type>
+  {
+  public:
+    using Number = typename Operator::value_type;
+    using BlockVectorType =
+      typename PreconditionerBlock<Number>::BlockVectorType;
+
+    template <typename Transfer>
+    MGOperatorPreconditionerBlock(
+      MGLevelObject<std::shared_ptr<Operator>> operators_in,
+      const Transfer                          &transfer,
+      const std::string                       &label)
+      : operators(std::move(operators_in))
+      , preconditioner(Preconditioners::create(operators, transfer, label))
+    {}
+
+    unsigned int
+    n_blocks() const override
+    {
+      return operators[operators.max_level()]->n_components();
+    }
+
+    void
+    update() override
+    {
+      preconditioner->do_update();
+    }
+
+    void
+    vmult(BlockVectorType &dst, const BlockVectorType &src) const override
+    {
+      preconditioner->vmult(dst, src);
+    }
+
+    void
+    clear() override
+    {
+      for (unsigned int l = operators.min_level(); l <= operators.max_level();
+           ++l)
+        if (operators[l])
+          operators[l]->clear();
+
+      preconditioner->clear();
+    }
+
+    std::size_t
+    memory_consumption() const override
+    {
+      return MyMemoryConsumption::memory_consumption(operators) +
+             MyMemoryConsumption::memory_consumption(preconditioner);
+    }
+
+  private:
+    // The preconditioner refers to the operators, so it has to be declared last
+    MGLevelObject<std::shared_ptr<Operator>>                     operators;
+    std::unique_ptr<Preconditioners::PreconditionerBase<Number>> preconditioner;
+  };
+
+  template <typename Operator>
+  std::unique_ptr<PreconditionerBlock<typename Operator::value_type>>
+  create_preconditioner_block(std::unique_ptr<Operator> op,
+                              const PreconditionerData &config,
+                              const bool                assemble_system_matrix,
+                              const bool                print_stats)
+  {
+    auto preconditioner = create_preconditioner(*op, config);
+
+    return std::make_unique<OperatorPreconditionerBlock<Operator>>(
+      std::move(op),
+      std::move(preconditioner),
+      assemble_system_matrix,
+      print_stats);
+  }
+
   template <int dim,
             typename Number,
             typename VectorizedArrayType,
@@ -1005,50 +1173,58 @@ namespace Sintering
       : data(data)
       , print_stats(print_stats)
     {
-      // create operators
-      operator_0 = std::make_unique<OperatorCahnHilliard<dim,
-                                                         Number,
-                                                         VectorizedArrayType,
-                                                         NonLinearOperator>>(
-        nonlinear_operator,
-        matrix_free,
-        constraints,
-        sintering_data,
-        advection);
-      operator_1 = std::make_unique<
-        OperatorAllenCahn<dim, Number, VectorizedArrayType, NonLinearOperator>>(
-        nonlinear_operator,
-        matrix_free,
-        constraints,
-        sintering_data,
-        advection);
-      operator_1_blocked =
-        std::make_unique<OperatorAllenCahnBlocked<dim,
-                                                  Number,
-                                                  VectorizedArrayType,
-                                                  NonLinearOperator>>(
-          nonlinear_operator,
-          matrix_free,
-          constraints,
-          sintering_data,
-          advection,
-          data.block_1_approximation);
-
-      // create preconditioners
-      preconditioner_0 = create_preconditioner(*operator_0, data.block_0);
-
       AssertThrow((data.block_1.type != "GMG") &&
                     (data.block_1.type != "BlockGMG"),
                   ExcMessage("Use the other constructor!"));
 
-      if (data.block_1.type == "AMG" || data.block_1.type == "ILU" ||
-          data.block_1.type == "IC" ||
-          data.block_1.type == "InverseDiagonalMatrix")
-        preconditioner_1 = create_preconditioner(*operator_1, data.block_1);
-      else if (data.block_1.type == "BlockAMG" ||
-               data.block_1.type == "BlockILU")
-        preconditioner_1 =
-          create_preconditioner(*operator_1_blocked, data.block_1);
+      // Cahn-Hilliard
+      add_block(create_preconditioner_block(
+        std::make_unique<OperatorCahnHilliard<dim,
+                                              Number,
+                                              VectorizedArrayType,
+                                              NonLinearOperator>>(
+          nonlinear_operator,
+          matrix_free,
+          constraints,
+          sintering_data,
+          advection),
+        data.block_0,
+        true,
+        print_stats));
+
+      // Allen-Cahn
+      const auto &type = data.block_1.type;
+
+      if (type == "AMG" || type == "ILU" || type == "IC" ||
+          type == "InverseDiagonalMatrix")
+        add_block(create_preconditioner_block(
+          std::make_unique<OperatorAllenCahn<dim,
+                                             Number,
+                                             VectorizedArrayType,
+                                             NonLinearOperator>>(
+            nonlinear_operator,
+            matrix_free,
+            constraints,
+            sintering_data,
+            advection),
+          data.block_1,
+          true,
+          print_stats));
+      else if (type == "BlockAMG" || type == "BlockILU")
+        add_block(create_preconditioner_block(
+          std::make_unique<OperatorAllenCahnBlocked<dim,
+                                                    Number,
+                                                    VectorizedArrayType,
+                                                    NonLinearOperator>>(
+            nonlinear_operator,
+            matrix_free,
+            constraints,
+            sintering_data,
+            advection,
+            data.block_1_approximation),
+          data.block_1,
+          false,
+          print_stats));
       else
         {
           AssertThrow(false, ExcNotImplemented());
@@ -1078,7 +1254,8 @@ namespace Sintering
                              advection,
                              print_stats)
     {
-      operator_2 =
+      // Solid
+      add_block(create_preconditioner_block(
         std::make_unique<OperatorSolid<dim, Number, VectorizedArrayType>>(
           matrix_free,
           constraints,
@@ -1086,9 +1263,10 @@ namespace Sintering
           zero_constraints_indices,
           E,
           nu,
-          plane_type);
-
-      preconditioner_2 = create_preconditioner(*operator_2, data.block_2);
+          plane_type),
+        data.block_2,
+        true,
+        print_stats));
     }
 
     BlockPreconditioner2(
@@ -1121,97 +1299,75 @@ namespace Sintering
       AssertDimension(min_level, mg_constraints.min_level());
       AssertDimension(max_level, mg_constraints.max_level());
 
-      // create operators
-      operator_0 = std::make_unique<OperatorCahnHilliard<dim,
-                                                         Number,
-                                                         VectorizedArrayType,
-                                                         NonLinearOperator>>(
-        nonlinear_operator,
-        matrix_free,
-        constraints,
-        sintering_data,
-        advection);
+      // Cahn-Hilliard
+      add_block(create_preconditioner_block(
+        std::make_unique<OperatorCahnHilliard<dim,
+                                              Number,
+                                              VectorizedArrayType,
+                                              NonLinearOperator>>(
+          nonlinear_operator,
+          matrix_free,
+          constraints,
+          sintering_data,
+          advection),
+        data.block_0,
+        true,
+        print_stats));
 
+      // Allen-Cahn
       if (data.block_1.type == "GMG")
         {
-          mg_operator_1.resize(min_level, max_level);
+          using Operator = OperatorAllenCahn<dim,
+                                             Number,
+                                             VectorizedArrayType,
+                                             NonLinearOperator>;
+
+          MGLevelObject<std::shared_ptr<Operator>> mg_operators(min_level,
+                                                                max_level);
           for (unsigned int l = min_level; l <= max_level; ++l)
-            mg_operator_1[l] =
-              std::make_shared<OperatorAllenCahn<dim,
-                                                 Number,
-                                                 VectorizedArrayType,
-                                                 NonLinearOperator>>(
-                nonlinear_operator,
-                mg_matrix_free[l],
-                mg_constraints[l],
-                mg_sintering_data[l],
-                advection);
-          for (unsigned int l = min_level; l <= max_level; ++l)
-            mg_operator_1[l]->set_timing(false);
+            {
+              mg_operators[l] = std::make_shared<Operator>(nonlinear_operator,
+                                                           mg_matrix_free[l],
+                                                           mg_constraints[l],
+                                                           mg_sintering_data[l],
+                                                           advection);
+              mg_operators[l]->set_timing(false);
+            }
+
+          add_block(std::make_unique<MGOperatorPreconditionerBlock<Operator>>(
+            std::move(mg_operators), transfer, data.block_1.type));
         }
       else
         {
-          mg_operator_blocked_1.resize(min_level, max_level);
+          using Operator = OperatorAllenCahnBlocked<dim,
+                                                    Number,
+                                                    VectorizedArrayType,
+                                                    NonLinearOperator>;
+
+          MGLevelObject<std::shared_ptr<Operator>> mg_operators(min_level,
+                                                                max_level);
           for (unsigned int l = min_level; l <= max_level; ++l)
-            mg_operator_blocked_1[l] =
-              std::make_shared<OperatorAllenCahnBlocked<dim,
-                                                        Number,
-                                                        VectorizedArrayType,
-                                                        NonLinearOperator>>(
-                nonlinear_operator,
-                mg_matrix_free[l],
-                mg_constraints[l],
-                mg_sintering_data[l],
-                advection,
-                data.block_1_approximation);
-          for (unsigned int l = min_level; l <= max_level; ++l)
-            mg_operator_blocked_1[l]->set_timing(false);
+            {
+              mg_operators[l] =
+                std::make_shared<Operator>(nonlinear_operator,
+                                           mg_matrix_free[l],
+                                           mg_constraints[l],
+                                           mg_sintering_data[l],
+                                           advection,
+                                           data.block_1_approximation);
+              mg_operators[l]->set_timing(false);
+            }
+
+          add_block(std::make_unique<MGOperatorPreconditionerBlock<Operator>>(
+            std::move(mg_operators), transfer, data.block_1.type));
         }
-
-      // create preconditioners
-      preconditioner_0 = create_preconditioner(*operator_0, data.block_0);
-
-      if (data.block_1.type == "GMG")
-        preconditioner_1 =
-          Preconditioners::create(mg_operator_1, transfer, data.block_1.type);
-      else
-        preconditioner_1 = Preconditioners::create(mg_operator_blocked_1,
-                                                   transfer,
-                                                   data.block_1.type);
     }
 
     virtual void
     clear() override
     {
-      // clear operators
-      if (operator_0)
-        operator_0->clear();
-      if (operator_1)
-        operator_1->clear();
-      if (operator_1_blocked)
-        operator_1_blocked->clear();
-      if (operator_2)
-        operator_2->clear();
-
-      for (unsigned int l = mg_operator_1.min_level();
-           l <= mg_operator_1.max_level();
-           ++l)
-        if (mg_operator_1[l])
-          mg_operator_1[l]->clear();
-
-      for (unsigned int l = mg_operator_blocked_1.min_level();
-           l <= mg_operator_blocked_1.max_level();
-           ++l)
-        if (mg_operator_blocked_1[l])
-          mg_operator_blocked_1[l]->clear();
-
-      // clear preconditioners
-      if (preconditioner_0)
-        preconditioner_0->clear();
-      if (preconditioner_1)
-        preconditioner_1->clear();
-      if (preconditioner_2)
-        preconditioner_2->clear();
+      for (auto &block : blocks)
+        block->clear();
     }
 
     void
@@ -1225,36 +1381,17 @@ namespace Sintering
     {
       MyScope scope(timer, "precon::vmult");
 
-      {
-        MyScope    scope(timer, "precon::vmult::precon_0");
-        const auto start    = 0;
-        const auto end      = 2;
-        const auto dst_view = dst.create_view(start, end);
-        const auto src_view = src.create_view(start, end);
+      AssertDimension(offsets.back(), dst.n_blocks());
+      AssertDimension(offsets.back(), src.n_blocks());
 
-        preconditioner_0->vmult(*dst_view, *src_view);
-      }
-
-      {
-        MyScope    scope(timer, "precon::vmult::precon_1");
-        const auto start = 2;
-        const auto end =
-          preconditioner_2 ? (dst.n_blocks() - dim) : dst.n_blocks();
-        const auto dst_view = dst.create_view(start, end);
-        const auto src_view = src.create_view(start, end);
-
-        preconditioner_1->vmult(*dst_view, *src_view);
-      }
-
-      if (preconditioner_2)
+      for (unsigned int i = 0; i < blocks.size(); ++i)
         {
-          MyScope    scope(timer, "precon::vmult::precon_2");
-          const auto start    = dst.n_blocks() - dim;
-          const auto end      = dst.n_blocks();
-          const auto dst_view = dst.create_view(start, end);
-          const auto src_view = src.create_view(start, end);
+          MyScope scope(timer, "precon::vmult::precon_" + std::to_string(i));
 
-          preconditioner_2->vmult(*dst_view, *src_view);
+          const auto dst_view = dst.create_view(offsets[i], offsets[i + 1]);
+          const auto src_view = src.create_view(offsets[i], offsets[i + 1]);
+
+          blocks[i]->vmult(*dst_view, *src_view);
         }
     }
 
@@ -1263,28 +1400,11 @@ namespace Sintering
     {
       MyScope scope(timer, "precon::update");
 
-      if (preconditioner_0)
+      for (unsigned int i = 0; i < blocks.size(); ++i)
         {
-          MyScope scope(timer, "precon::update::precon_0");
-          operator_0->initialize_system_matrix(true, print_stats);
-          preconditioner_0->do_update();
-        }
-      if (preconditioner_1)
-        {
-          MyScope scope(
-            timer,
-            "precon::update::precon_1"); // Blocked variants assemble their own
-                                         // matrix via operator_1_blocked
-          if (data.block_1.type != "BlockAMG" &&
-              data.block_1.type != "BlockILU")
-            operator_1->initialize_system_matrix(true, print_stats);
-          preconditioner_1->do_update();
-        }
-      if (preconditioner_2)
-        {
-          MyScope scope(timer, "precon::update::precon_2");
-          operator_2->initialize_system_matrix(true, print_stats);
-          preconditioner_2->do_update();
+          MyScope scope(timer, "precon::update::precon_" + std::to_string(i));
+
+          blocks[i]->update();
         }
     }
 
@@ -1299,46 +1419,27 @@ namespace Sintering
     virtual std::size_t
     memory_consumption() const override
     {
-      return MyMemoryConsumption::memory_consumption(operator_0) +
-             MyMemoryConsumption::memory_consumption(operator_1) +
-             MyMemoryConsumption::memory_consumption(operator_1_blocked) +
-             MyMemoryConsumption::memory_consumption(mg_operator_1) +
-             MyMemoryConsumption::memory_consumption(mg_operator_blocked_1) +
-             MyMemoryConsumption::memory_consumption(preconditioner_0) +
-             MyMemoryConsumption::memory_consumption(preconditioner_1);
+      std::size_t result = 0;
+
+      for (const auto &block : blocks)
+        result += block->memory_consumption();
+
+      return result;
     }
 
   private:
-    // operator CH
-    std::unique_ptr<
-      OperatorCahnHilliard<dim, Number, VectorizedArrayType, NonLinearOperator>>
-      operator_0;
+    void
+    add_block(std::unique_ptr<PreconditionerBlock<Number>> block)
+    {
+      offsets.push_back(offsets.back() + block->n_blocks());
+      blocks.push_back(std::move(block));
+    }
 
-    // operator AC
-    std::unique_ptr<
-      OperatorAllenCahn<dim, Number, VectorizedArrayType, NonLinearOperator>>
-      operator_1;
-    std::unique_ptr<OperatorAllenCahnBlocked<dim,
-                                             Number,
-                                             VectorizedArrayType,
-                                             NonLinearOperator>>
-      operator_1_blocked;
+    // Sub-problems in the order of the vector blocks they cover
+    std::vector<std::unique_ptr<PreconditionerBlock<Number>>> blocks;
 
-    // operator solid
-    std::unique_ptr<OperatorSolid<dim, Number, VectorizedArrayType>> operator_2;
-
-    MGLevelObject<std::shared_ptr<
-      OperatorAllenCahn<dim, Number, VectorizedArrayType, NonLinearOperator>>>
-      mg_operator_1;
-    MGLevelObject<std::shared_ptr<OperatorAllenCahnBlocked<dim,
-                                                           Number,
-                                                           VectorizedArrayType,
-                                                           NonLinearOperator>>>
-      mg_operator_blocked_1;
-
-    // preconditioners
-    std::unique_ptr<Preconditioners::PreconditionerBase<Number>>
-      preconditioner_0, preconditioner_1, preconditioner_2;
+    // First vector block of every sub-problem and the total number at the end
+    std::vector<unsigned int> offsets{0};
 
     // utility
     mutable MyTimerOutput timer;
