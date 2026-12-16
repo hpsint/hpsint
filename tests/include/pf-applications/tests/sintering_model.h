@@ -54,7 +54,8 @@ namespace Test
   {
   public:
     SinteringModel(const bool                          enable_rbm,
-                   std::unique_ptr<InitialValues<dim>> initial_solution)
+                   std::unique_ptr<InitialValues<dim>> initial_solution,
+                   const double                        dt = 1e-5)
       : fe_degree(1)
       , tria(MPI_COMM_WORLD)
       , fe(fe_degree)
@@ -68,7 +69,7 @@ namespace Test
           /*kappa_p=*/0.1,
           std::make_shared<ProviderAbstract>(1e-1, 1e-8, 1e1, 1e0, 1e1),
           TimeIntegratorData<Number>(std::make_unique<BDF1Scheme<Number>>(),
-                                     /*dt=*/1e-5),
+                                     dt),
           NonLinearOperator::op_components_offset)
       , solution_history(sintering_data.time_data.get_order() + 1)
       , advection_mechanism(enable_rbm,
