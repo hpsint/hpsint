@@ -23,6 +23,8 @@
 
 #include <pf-applications/base/memory_consumption.h>
 
+#include <algorithm>
+
 namespace dealii
 {
   namespace LinearAlgebra
@@ -318,6 +320,22 @@ namespace dealii
                    ExcInternalError());
 
           return block(0).has_ghost_elements();
+        }
+
+        bool
+        partitioners_are_compatible(const DynamicBlockVector<T> &other) const
+        {
+          Assert(n_blocks() > 0, ExcInternalError());
+          Assert(n_blocks() == other.n_blocks(),
+                 ExcDimensionMismatch(n_blocks(), other.n_blocks()));
+
+          return std::equal(blocks.begin(),
+                            blocks.end(),
+                            other.blocks.begin(),
+                            [](const auto &a, const auto &b) {
+                              return a->partitioners_are_compatible(
+                                *b->get_partitioner());
+                            });
         }
 
         void

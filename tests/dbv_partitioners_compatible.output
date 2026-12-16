@@ -1,0 +1,4 @@
+Same partitioners: true
+Equal layout, different objects: true
+Different layout: false
+Different layout in the last block: false
