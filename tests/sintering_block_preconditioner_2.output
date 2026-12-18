@@ -1,0 +1,8 @@
+Allen-Cahn block InverseDiagonalMatrix: relative residual after one application = 2.18e+01, GMRES iterations = 20
+Allen-Cahn block ILU: relative residual after one application = 1.57e+01, GMRES iterations = 14
+
+Create block sparsity pattern (allen_cahn_op_blocked) with:
+ - number of blocks: 2
+ - NNZ:              28
+
+Allen-Cahn block BlockILU: relative residual after one application = 8.72e+00, GMRES iterations = 18
