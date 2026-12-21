@@ -1144,6 +1144,54 @@ namespace Sintering
       print_stats);
   }
 
+  // Rule that combines the preconditioners of the sub-problems into a single
+  // preconditioner of the whole system
+  template <typename Number>
+  class BlockCombination
+  {
+  public:
+    using BlockVectorType =
+      typename PreconditionerBlock<Number>::BlockVectorType;
+    using Blocks = std::vector<std::unique_ptr<PreconditionerBlock<Number>>>;
+
+    virtual ~BlockCombination() = default;
+
+    // offsets[i] is the first vector block of blocks[i]
+    virtual void
+    vmult(BlockVectorType                 &dst,
+          const BlockVectorType           &src,
+          const Blocks                    &blocks,
+          const std::vector<unsigned int> &offsets,
+          MyTimerOutput                   &timer) const = 0;
+  };
+
+  // Block Jacobi: the sub-problems are treated independently
+  template <typename Number>
+  class DiagonalBlockCombination : public BlockCombination<Number>
+  {
+  public:
+    using BlockVectorType = typename BlockCombination<Number>::BlockVectorType;
+    using Blocks          = typename BlockCombination<Number>::Blocks;
+
+    void
+    vmult(BlockVectorType                 &dst,
+          const BlockVectorType           &src,
+          const Blocks                    &blocks,
+          const std::vector<unsigned int> &offsets,
+          MyTimerOutput                   &timer) const override
+    {
+      for (unsigned int i = 0; i < blocks.size(); ++i)
+        {
+          MyScope scope(timer, "precon::vmult::precon_" + std::to_string(i));
+
+          const auto dst_view = dst.create_view(offsets[i], offsets[i + 1]);
+          const auto src_view = src.create_view(offsets[i], offsets[i + 1]);
+
+          blocks[i]->vmult(*dst_view, *src_view);
+        }
+    }
+  };
+
   template <int dim,
             typename Number,
             typename VectorizedArrayType,
@@ -1384,15 +1432,7 @@ namespace Sintering
       AssertDimension(offsets.back(), dst.n_blocks());
       AssertDimension(offsets.back(), src.n_blocks());
 
-      for (unsigned int i = 0; i < blocks.size(); ++i)
-        {
-          MyScope scope(timer, "precon::vmult::precon_" + std::to_string(i));
-
-          const auto dst_view = dst.create_view(offsets[i], offsets[i + 1]);
-          const auto src_view = src.create_view(offsets[i], offsets[i + 1]);
-
-          blocks[i]->vmult(*dst_view, *src_view);
-        }
+      combination->vmult(dst, src, blocks, offsets, timer);
     }
 
     void
@@ -1440,6 +1480,9 @@ namespace Sintering
 
     // First vector block of every sub-problem and the total number at the end
     std::vector<unsigned int> offsets{0};
+
+    std::unique_ptr<BlockCombination<Number>> combination =
+      std::make_unique<DiagonalBlockCombination<Number>>();
 
     // utility
     mutable MyTimerOutput timer;
