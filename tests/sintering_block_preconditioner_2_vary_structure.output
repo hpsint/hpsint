@@ -1,0 +1,4 @@
+diagonal: relative residual after one application = 1.57e+01, GMRES iterations = 14
+lower: relative residual after one application = 1.45e+00, GMRES iterations = 9
+upper: relative residual after one application = 1.56e+01, GMRES iterations = 9
+symmetric_gs: relative residual after one application = 8.55e+00, GMRES iterations = 8

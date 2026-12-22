@@ -129,6 +129,17 @@ namespace Test
       return difference.l2_norm() < 1e-12;
     }
 
+    static bool
+    are_blocks_equal(const VectorType  &a,
+                     const VectorType  &b,
+                     const unsigned int block)
+    {
+      auto difference = a.block(block);
+      difference.add(-1., b.block(block));
+
+      return difference.l2_norm() < 1e-12;
+    }
+
     const std::shared_ptr<Utilities::MPI::Partitioner> partitioner;
 
     // Factor of the sub-problem covering each vector block
