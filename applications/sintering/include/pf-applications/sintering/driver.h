@@ -1246,6 +1246,16 @@ namespace Sintering
           create_preconditioner(nonlinear_operator,
                                 params.preconditioners_data.outer);
 
+      // The coupling between the blocks is taken from the matrix-free operator
+      if (params.preconditioners_data.outer.type == "BlockPreconditioner2" &&
+          params.preconditioners_data.block_preconditioner_2_data.structure !=
+            "diagonal")
+        {
+          AssertThrow(
+            !params.matrix_based,
+            ExcMessage(
+              "Non-diagonal BlockPreconditioner2 requires the matrix-free mode"));
+        }
       // A check for validity of the FDM approximation and direct linear solver
       if (params.nonlinear_data.fdm_jacobian_approximation)
         {

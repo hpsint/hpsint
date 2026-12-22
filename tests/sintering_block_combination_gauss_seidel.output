@@ -1,0 +1,9 @@
+Forward sweep: vector block 0 is the exact solution: true
+Forward sweep: vector block 1 is the exact solution: true
+Forward sweep: vector block 2 is the exact solution: true
+Backward sweep: vector block 0 is the exact solution: true
+Backward sweep: vector block 1 is the exact solution: false
+Backward sweep: vector block 2 is the exact solution: false
+Symmetric sweep: vector block 0 is the exact solution: true
+Symmetric sweep: vector block 1 is the exact solution: true
+Symmetric sweep: vector block 2 is the exact solution: true
