@@ -23,6 +23,9 @@
 
 #include <pf-applications/structural/stvenantkirchhoff.h>
 
+#include <algorithm>
+#include <functional>
+
 namespace Sintering
 {
   using namespace dealii;
@@ -1192,6 +1195,121 @@ namespace Sintering
     }
   };
 
+  // Block Gauss-Seidel: the sub-problems are visited in the given order and
+  // the coupling between them is taken from the full operator
+  template <typename Number>
+  class GaussSeidelBlockCombination : public BlockCombination<Number>
+  {
+  public:
+    using BlockVectorType = typename BlockCombination<Number>::BlockVectorType;
+    using Blocks          = typename BlockCombination<Number>::Blocks;
+
+    using OperatorApplication =
+      std::function<void(BlockVectorType &, const BlockVectorType &)>;
+
+    // With symmetric = true a backward sweep follows the forward one
+    GaussSeidelBlockCombination(OperatorApplication       apply_operator,
+                                std::vector<unsigned int> order,
+                                const bool                symmetric)
+      : apply_operator(std::move(apply_operator))
+      , order(std::move(order))
+      , symmetric(symmetric)
+    {}
+
+    void
+    vmult(BlockVectorType                 &dst,
+          const BlockVectorType           &src,
+          const Blocks                    &blocks,
+          const std::vector<unsigned int> &offsets,
+          MyTimerOutput                   &timer) const override
+    {
+      prepare_work_vector(work_rhs, src);
+
+      dst = 0.;
+      apply_stages(order, false, true, dst, src, blocks, offsets, timer);
+
+      if (symmetric)
+        {
+          prepare_work_vector(work_z, src);
+
+          // the last stage is not repeated
+          const std::vector<unsigned int> backward(order.rbegin() + 1,
+                                                   order.rend());
+          apply_stages(backward, true, false, dst, src, blocks, offsets, timer);
+        }
+    }
+
+  private:
+    static void
+    prepare_work_vector(BlockVectorType &work, const BlockVectorType &src)
+    {
+      if (work.n_blocks() != src.n_blocks() ||
+          !work.partitioners_are_compatible(src))
+        work.reinit(src);
+    }
+
+    // Stages in residual-correction form; with accumulate the corrections are
+    // added to dst, otherwise they are written to it
+    void
+    apply_stages(const std::vector<unsigned int> &stages,
+                 const bool                       accumulate,
+                 const bool                       dst_is_zero,
+                 BlockVectorType                 &dst,
+                 const BlockVectorType           &src,
+                 const Blocks                    &blocks,
+                 const std::vector<unsigned int> &offsets,
+                 MyTimerOutput                   &timer) const
+    {
+      for (unsigned int i = 0; i < stages.size(); ++i)
+        {
+          const unsigned int index = stages[i];
+          const unsigned int start = offsets[index];
+          const unsigned int end   = offsets[index + 1];
+
+          const BlockVectorType *rhs = &src;
+
+          if (!(i == 0 && dst_is_zero))
+            {
+              MyScope scope(timer, "precon::vmult::offdiagonal");
+
+              apply_operator(work_rhs, dst);
+
+              for (unsigned int b = start; b < end; ++b)
+                work_rhs.block(b).sadd(-1., 1., src.block(b));
+
+              rhs = &work_rhs;
+            }
+
+          MyScope scope(timer,
+                        "precon::vmult::precon_" + std::to_string(index));
+
+          const auto rhs_view = rhs->create_view(start, end);
+
+          if (accumulate)
+            {
+              const auto z_view = work_z.create_view(start, end);
+
+              blocks[index]->vmult(*z_view, *rhs_view);
+
+              for (unsigned int b = start; b < end; ++b)
+                dst.block(b).add(1., work_z.block(b));
+            }
+          else
+            {
+              const auto dst_view = dst.create_view(start, end);
+
+              blocks[index]->vmult(*dst_view, *rhs_view);
+            }
+        }
+    }
+
+    const OperatorApplication       apply_operator;
+    const std::vector<unsigned int> order;
+    const bool                      symmetric;
+
+    mutable BlockVectorType work_rhs, work_z;
+  };
+
   template <int dim,
             typename Number,
             typename VectorizedArrayType,
@@ -1277,6 +1395,8 @@ namespace Sintering
         {
           AssertThrow(false, ExcNotImplemented());
         }
+
+      set_combination(nonlinear_operator);
     }
 
     BlockPreconditioner2(
@@ -1315,6 +1435,8 @@ namespace Sintering
         data.block_2,
         true,
         print_stats));
+
+      set_combination(nonlinear_operator);
     }
 
     BlockPreconditioner2(
@@ -1409,6 +1531,8 @@ namespace Sintering
           add_block(std::make_unique<MGOperatorPreconditionerBlock<Operator>>(
             std::move(mg_operators), transfer, data.block_1.type));
         }
+
+      set_combination(nonlinear_operator);
     }
 
     virtual void
@@ -1473,6 +1597,42 @@ namespace Sintering
     {
       offsets.push_back(offsets.back() + block->n_blocks());
       blocks.push_back(std::move(block));
+    }
+
+    // To be called once all blocks are added: Cahn-Hilliard, Allen-Cahn and
+    // optionally solid, in this order
+    void
+    set_combination(
+      const NonLinearOperator<dim, Number, VectorizedArrayType> &nonlinear_op)
+    {
+      const auto &structure = data.structure;
+
+      if (structure == "diagonal")
+        {
+          combination = std::make_unique<DiagonalBlockCombination<Number>>();
+          return;
+        }
+
+      AssertThrow(structure == "lower" || structure == "upper" ||
+                    structure == "symmetric_gs",
+                  ExcNotImplemented());
+
+      // sweep order: solid -> CH -> AC
+      std::vector<unsigned int> order;
+      if (blocks.size() > 2)
+        order.push_back(2);
+      order.push_back(0);
+      order.push_back(1);
+
+      if (structure == "upper")
+        std::reverse(order.begin(), order.end());
+
+      combination = std::make_unique<GaussSeidelBlockCombination<Number>>(
+        [op = &nonlinear_op](BlockVectorType &dst, const BlockVectorType &src) {
+          op->vmult(dst, src);
+        },
+        std::move(order),
+        structure == "symmetric_gs");
     }
 
     // Sub-problems in the order of the vector blocks they cover
