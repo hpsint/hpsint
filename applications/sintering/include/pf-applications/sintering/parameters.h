@@ -168,8 +168,10 @@ namespace Sintering
 
   struct AnisotropyData
   {
-    unsigned int n_anisotropic_grains     = 5;
-    std::string  grain_selection_strategy = "random";
+    unsigned int n_anisotropic_grains         = 5;
+    std::string  grain_selection_strategy     = "random";
+    double       gb_angle_anisotropy_strength = 0.0;
+    double       gb_angle_anisotropy_pref     = 0.0;
   };
 
   struct MaterialData
@@ -691,6 +693,10 @@ namespace Sintering
                         material_data.anisotropy_data.grain_selection_strategy,
                         "Strategy for selecting anisotropic grains.",
                         Patterns::Selection("random|maxRadii|minRadii"));
+      prm.add_parameter(
+        "GB Angle Anisotropy Strength",
+        material_data.anisotropy_data.gb_angle_anisotropy_strength,
+        "Strength of grain boundary angle anisotropy.");
       prm.leave_subsection();
 
       prm.enter_subsection("EnergyRealistic");
