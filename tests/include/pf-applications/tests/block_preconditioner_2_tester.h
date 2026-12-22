@@ -13,14 +13,14 @@
 //
 // ---------------------------------------------------------------------
 
-// Characterize BlockPreconditioner2 on the Jacobian of a small sintering
-// problem for several Allen-Cahn block preconditioners: the residual left
-// after one application of the preconditioner and the number of GMRES
-// iterations. The output is a reference for changes to the implementation.
+#pragma once
 
-#define MAX_SINTERING_GRAINS 2
-#define FE_DEGREE 1
-#define N_Q_POINTS_1D FE_DEGREE + 1
+// Settings required by the sintering headers
+#ifndef MAX_SINTERING_GRAINS
+#  define MAX_SINTERING_GRAINS 2
+#  define FE_DEGREE 1
+#  define N_Q_POINTS_1D FE_DEGREE + 1
+#endif
 
 #include <deal.II/base/mpi.h>
 
@@ -34,58 +34,49 @@
 
 #include <pf-applications/tests/sintering_model.h>
 
-using namespace dealii;
-using namespace Sintering;
-
-using Number              = double;
-using VectorizedArrayType = VectorizedArray<Number>;
-using VectorType = LinearAlgebra::distributed::DynamicBlockVector<Number>;
-
-int
-main(int argc, char **argv)
+namespace Test
 {
-  Utilities::MPI::MPI_InitFinalize mpi_init(argc, argv, 1);
+  using namespace dealii;
+  using namespace Sintering;
 
-  constexpr int dim = 2;
+  // Jacobian of a small sintering problem together with a right-hand side to
+  // characterize BlockPreconditioner2 on
+  struct BlockPreconditioner2Tester
+  {
+    static constexpr int dim = 2;
 
-  using NonLinearOperator =
-    SinteringOperatorGeneric<dim, Number, VectorizedArrayType>;
+    using Number              = double;
+    using VectorizedArrayType = VectorizedArray<Number>;
+    using VectorType = LinearAlgebra::distributed::DynamicBlockVector<Number>;
+    using NonLinearOperator =
+      SinteringOperatorGeneric<dim, Number, VectorizedArrayType>;
 
-  Test::SinteringModel<dim,
-                       Number,
-                       VectorType,
-                       VectorizedArrayType,
-                       NonLinearOperator,
-                       FreeEnergy<VectorizedArrayType>>
-    // A large time step makes the coupling between the blocks significant
-    model(false, std::make_unique<InitialValuesDebug<dim>>(), 1.);
-
-  auto &nonlinear_operator = model.get_nonlinear_operator();
-  auto &solution           = model.get_solution();
-
-  VectorType residual;
-  nonlinear_operator.initialize_dof_vector(residual);
-  nonlinear_operator.evaluate_nonlinear_residual(residual, solution);
-
-  // The model is matrix-based, so the Jacobian has to be assembled
-  nonlinear_operator.initialize_system_matrix(true, false);
-
-  VectorType rhs;
-  nonlinear_operator.initialize_dof_vector(rhs);
-  for (unsigned int b = 0; b < rhs.n_blocks(); ++b)
-    for (unsigned int i = 0; i < rhs.block(b).locally_owned_size(); ++i)
-      rhs.block(b).local_element(i) = std::sin(1. + b + 0.37 * i);
-
-  AffineConstraints<Number> constraints;
-  constraints.close();
-
-  BlockPreconditioner2Data data;
-  data.block_0 = PreconditionerData("ILU");
-
-  for (const std::string type : {"InverseDiagonalMatrix", "ILU", "BlockILU"})
+    BlockPreconditioner2Tester()
+      // A large time step makes the coupling between the blocks significant
+      : model(false, std::make_unique<InitialValuesDebug<dim>>(), 1.)
+      , nonlinear_operator(model.get_nonlinear_operator())
     {
-      data.block_1 = PreconditionerData(type);
+      constraints.close();
 
+      VectorType residual;
+      nonlinear_operator.initialize_dof_vector(residual);
+      nonlinear_operator.evaluate_nonlinear_residual(residual,
+                                                     model.get_solution());
+
+      // The model is matrix-based, so the Jacobian has to be assembled
+      nonlinear_operator.initialize_system_matrix(true, false);
+
+      nonlinear_operator.initialize_dof_vector(rhs);
+      for (unsigned int b = 0; b < rhs.n_blocks(); ++b)
+        for (unsigned int i = 0; i < rhs.block(b).locally_owned_size(); ++i)
+          rhs.block(b).local_element(i) = std::sin(1. + b + 0.37 * i);
+    }
+
+    // Print the residual left after one application of the preconditioner and
+    // the number of GMRES iterations it takes to solve the system
+    void
+    report(const std::string &label, const BlockPreconditioner2Data &data)
+    {
       BlockPreconditioner2<dim,
                            Number,
                            VectorizedArrayType,
@@ -131,12 +122,25 @@ main(int argc, char **argv)
           iterations = "no convergence";
         }
 
-      std::cout << "Allen-Cahn block " << type
-                << ": relative residual after one application = "
+      std::cout << label << ": relative residual after one application = "
                 << std::scientific << std::setprecision(2) << reduction
                 << std::defaultfloat << ", GMRES iterations = " << iterations
                 << std::endl;
     }
 
-  return 0;
-}
+  private:
+    SinteringModel<dim,
+                   Number,
+                   VectorType,
+                   VectorizedArrayType,
+                   NonLinearOperator,
+                   FreeEnergy<VectorizedArrayType>>
+      model;
+
+    NonLinearOperator &nonlinear_operator;
+
+    AffineConstraints<Number> constraints;
+
+    VectorType rhs;
+  };
+} // namespace Test
